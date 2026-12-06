@@ -492,18 +492,24 @@ def analyze_listing_text(t):
         flags.append("Uses unverified free webmail contact")
         id_s -= 15
 
-    m_prize = re.search(r"(?:₹|rs\.?|inr|\$|€|£|usd)\s?([\d,]+(?:\.\d+)?)\s?(k|lakhs?|crore|million)?", t, re.I)
+    m_prize = re.search(r"(?:₹|rs\.?|inr|\$|€|£|usd)\s?(\d[\d,]*(?:\.\d+)?)\s?(k|lakhs?|crore|million)?", t, re.I)
     if m_prize:
-        pz_s += 15
-        val = float(m_prize.group(1).replace(",", ""))
-        u = (m_prize.group(2) or "").lower()
-        val *= 1e3 if u == "k" else 1e5 if u.startswith("lakh") else 1e7 if u == "crore" else 1e6 if u == "million" else 1
-        if re.search(r"sponsor|escrow|funded by|partner", t, re.I):
-            pz_s += 25
-            greens.append("Prize pool backed by sponsor or escrow mention")
-        elif val >= 50000:
-            flags.append("Large prize claimed without named sponsor")
-            pz_s -= 20
+        try:
+            val = float(m_prize.group(1).replace(",", ""))
+        except ValueError:
+            val = None
+        if val is not None:
+            pz_s += 15
+            u = (m_prize.group(2) or "").lower()
+            val *= 1e3 if u == "k" else 1e5 if u.startswith("lakh") else 1e7 if u == "crore" else 1e6 if u == "million" else 1
+            if re.search(r"sponsor|escrow|funded by|partner", t, re.I):
+                pz_s += 25
+                greens.append("Prize pool backed by sponsor or escrow mention")
+            elif val >= 50000:
+                flags.append("Large prize claimed without named sponsor")
+                pz_s -= 20
+        else:
+            flags.append("No prize structure specified")
     else:
         flags.append("No prize structure specified")
 

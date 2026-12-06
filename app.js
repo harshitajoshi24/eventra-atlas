@@ -577,7 +577,7 @@ function rules(t) {
   if (has(/university|college|institute|foundation|google|microsoft|mlh|devfolio|devpost/i)) { id += 15; g.push("Recognized institutional or platform affiliation"); }
   if (has(/https?:\/\/\S+|www\.\S+/i)) { id += 10; g.push("Includes verifiable web URL"); }
   if (has(/@(?:gmail|yahoo|outlook|hotmail|proton\w*)\./i)) { f.push(["Contact uses a free webmail address", "medium"]); id -= 15; }
-  const a = t.match(/(?:₹|rs\.?|inr|\$|€|£|usd)\s?([\d,]+(?:\.\d+)?)\s?(k|lakhs?|crore|million)?/i);
+  const a = t.match(/(?:₹|rs\.?|inr|\$|€|£|usd)\s?(\d[\d,]*(?:\.\d+)?)\s?(k|lakhs?|crore|million)?/i);
   if (a) {
     pz += 15;
     let v = parseFloat(a[1].replace(/,/g, ""));
