@@ -90,8 +90,13 @@ vercel_cfg = {
 (dst / "vercel.json").write_text(json.dumps(vercel_cfg, indent=2), encoding="utf-8")
 (src / "vercel.json").write_text(json.dumps({
     "version": 2,
-    "buildCommand": "python build.py",
+    "buildCommand": "python3 build.py",
     "outputDirectory": "dist",
+    "functions": {
+        "api/index.py": {
+            "includeFiles": "events.json"
+        }
+    },
     "rewrites": [{"source": "/api/(.*)", "destination": "/api/index.py"}],
     "headers": vercel_cfg["headers"],
 }, indent=2), encoding="utf-8")

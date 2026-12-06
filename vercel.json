@@ -1,7 +1,12 @@
 {
   "version": 2,
-  "buildCommand": "python build.py",
+  "buildCommand": "python3 build.py",
   "outputDirectory": "dist",
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "events.json"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",
