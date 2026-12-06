@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import hmac
 import json
+import math
 import mimetypes
 import os
 import pathlib
@@ -243,10 +244,16 @@ def sign_attestation(label, score_val, evidence=""):
 # ---------- Domain & URL Trust Analyzer ----------
 def analyze_url_domain(raw_url):
     u_str = raw_url.strip()
+    if re.match(r"^[a-z][a-z0-9+.-]*:", u_str, re.I) and not re.match(r"^https?://", u_str, re.I):
+        return {"valid": False, "error": "Only http:// and https:// URLs are allowed"}
     if not re.match(r"^https?://", u_str, re.I):
         u_str = "https://" + u_str
-    parsed = urlparse(u_str)
-    host = (parsed.hostname or "").lower().strip(".")
+    try:
+        parsed = urlparse(u_str)
+        host = (parsed.hostname or "").lower().strip(".")
+        _ = parsed.port
+    except ValueError:
+        return {"valid": False, "error": "Invalid URL or port"}
     if not host or "." not in host:
         return {"valid": False, "error": "Invalid URL or domain"}
 
@@ -962,7 +969,7 @@ def handle_api(method, u, ip, raw_body, accept_encoding=""):
             raise Bad(400, "invalid_coordinates")
         if not (2 <= len(name) <= 80 and 2 <= len(loc) <= 80 and 2 <= len(date) <= 40 and th in THEMES):
             raise Bad(400, "invalid_event_fields")
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
             raise Bad(400, "coordinates_out_of_range")
 
         analysis = analyze_listing_text(f"{name} {loc} {date} {desc}")

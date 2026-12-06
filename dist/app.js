@@ -199,6 +199,7 @@ function choose(i, fromTour = false) {
 }
 function leave() {
   sel = null;
+  busy = false;
   if (window.Eventra3D) window.Eventra3D.select(null);
   render();
 }
@@ -269,8 +270,8 @@ function compareTrayHtml() {
   return `<div class="box">
     <div class="row"><h3>Side-by-Side Comparison</h3><button class="back" id="cmp-clr" style="margin:0">Clear</button></div>
     <div class="cmp-grid">
-      <div class="cmp-col"><b>${esc(a.n)}</b><div class="mut">${esc(a.c)}</div><div>Score: <b class="ok">${sa}</b> · ${esc(a.t)}</div><div>Date: ${esc(a.d)}</div><div>Org: ${a.s[0]} · Prize: ${a.s[1]}</div><div>Judge: ${a.s[2]} · Rev: ${a.s[3]}</div></div>
-      <div class="cmp-col"><b>${esc(b.n)}</b><div class="mut">${esc(b.c)}</div><div>Score: <b class="ok">${sb}</b> · ${esc(b.t)}</div><div>Date: ${esc(b.d)}</div><div>Org: ${b.s[0]} · Prize: ${b.s[1]}</div><div>Judge: ${b.s[2]} · Rev: ${b.s[3]}</div></div>
+      <div class="cmp-col"><button class="back" data-i="${COMPARE[0]}" style="margin:0;text-align:left"><b>${esc(a.n)}</b></button><div class="mut">${esc(a.c)}</div><div>Score: <b class="ok">${sa}</b> · ${esc(a.t)}</div><div>Date: ${esc(a.d)}</div><div>Org: ${a.s[0]} · Prize: ${a.s[1]}</div><div>Judge: ${a.s[2]} · Rev: ${a.s[3]}</div></div>
+      <div class="cmp-col"><button class="back" data-i="${COMPARE[1]}" style="margin:0;text-align:left"><b>${esc(b.n)}</b></button><div class="mut">${esc(b.c)}</div><div>Score: <b class="ok">${sb}</b> · ${esc(b.t)}</div><div>Date: ${esc(b.d)}</div><div>Org: ${b.s[0]} · Prize: ${b.s[1]}</div><div>Judge: ${b.s[2]} · Rev: ${b.s[3]}</div></div>
     </div>
   </div>`;
 }
@@ -523,7 +524,14 @@ function scanView() {
 async function checkDomainUrl(raw) {
   const u = (raw || "").trim();
   const outEl = $("#dom-out");
-  if (!u || u.length < 4) return note("Enter a domain or URL to inspect.", 1);
+  if (!u || u.length < 4 || !u.includes(".")) {
+    if (outEl) outEl.innerHTML = '<div class="bad" style="font-size:12.5px">Enter a valid domain or URL (e.g. https://hackmit.org).</div>';
+    return note("Enter a valid domain or URL to inspect.", 1);
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u) && !/^https?:\/\//i.test(u)) {
+    if (outEl) outEl.innerHTML = '<div class="bad" style="font-size:12.5px">Only http:// or https:// URLs are supported.</div>';
+    return note("Only http/https URLs are supported.", 1);
+  }
   if (outEl) outEl.innerHTML = '<span class="mut">Inspecting domain &amp; TLS…</span>';
   let res = null;
   if (BE.online) {
@@ -533,6 +541,11 @@ async function checkDomainUrl(raw) {
         body: JSON.stringify({ url: u })
       });
       if (r.ok) res = await r.json();
+      else {
+        const err = await r.json().catch(() => ({}));
+        if (outEl) outEl.innerHTML = `<div class="bad" style="font-size:12.5px">${esc(err.error || "Invalid URL")}</div>`;
+        return note("Invalid URL.", 1);
+      }
     } catch (e) {}
   }
   if (!res) {
@@ -849,22 +862,27 @@ function evaluate() {
   }, 500 + k * 650));
 
   setTimeout(() => {
-    if (sel !== i) return;
-    const s = score(e), v = verdict(s), rv = $("#rv");
-    rv.style.stroke = v[1];
-    rv.style.strokeDashoffset = CF * (1 - s / 100);
+    if (sel !== i) { busy = false; return; }
+    const s = score(e), v = verdict(s), rv = $("#rv"), vdEl = $("#vd");
+    if (rv) {
+      rv.style.stroke = v[1];
+      rv.style.strokeDashoffset = CF * (1 - s / 100);
+    }
     const t1 = performance.now();
     (function n() {
+      const rn = $("#rn");
+      if (sel !== i || !rn) return;
       const f = Math.min(1, (performance.now() - t1) / 1400);
-      $("#rn").textContent = Math.round(s * f);
+      rn.textContent = Math.round(s * f);
       if (f < 1) requestAnimationFrame(n);
     })();
-    $("#vd").innerHTML = `<span class="pill" style="color:${v[1]}">${v[0]}</span>`;
+    if (vdEl) vdEl.innerHTML = `<span class="pill" style="color:${v[1]}">${v[0]}</span>`;
     if (window.Eventra3D) window.Eventra3D.setScanning(false);
     busy = false;
     tee(e).then(r => {
-      if (sel !== i) return;
-      $("#tee").innerHTML = r
+      const teeEl = $("#tee");
+      if (sel !== i || !teeEl) return;
+      teeEl.innerHTML = r
         ? `<b>Cryptographic attestation</b> <span class="pill" style="color:${r.ok ? "var(--ok)" : "var(--bad)"}">${r.ok ? "Signature verified" : "Failed"}</span>${r.serverMac ? ` <span class="pill" style="color:var(--ok)">Server HMAC</span>` : ""}<br>Evaluator hash: ${r.code.slice(0, 16)}… · Nonce: ${r.nonce} · Sig: ${r.sig}…<br><i>Signed locally with non-extractable ECDSA P-256${r.serverMac ? " and countersigned by backend HMAC-SHA256" : ""}.</i>`
         : "TEE attestation needs a secure (https/localhost) page.";
     });
@@ -935,18 +953,19 @@ function trustView() {
     <div class="box" style="margin-top:12px">
       <h4>Submit a hackathon to Atlas</h4>
       <p class="mut" style="margin:0 0 8px;font-size:12.5px">Add a live hackathon. Our backend scores it, persists to SQLite, and places a 3D beacon on the globe.</p>
-      <form id="sub-form">
-        <input id="sf-name" type="text" placeholder="Event name (e.g. BharatAI Hack 2027)" required style="margin-bottom:6px">
-        <input id="sf-loc" type="text" placeholder="City, Country (e.g. Pune, India)" required style="margin-bottom:6px">
+      <form id="sub-form" novalidate>
+        <input id="sf-name" type="text" maxlength="80" placeholder="Event name (e.g. BharatAI Hack 2027)" aria-label="Event name" required style="margin-bottom:6px">
+        <input id="sf-loc" type="text" maxlength="80" placeholder="City, Country (e.g. Pune, India)" aria-label="City and Country" required style="margin-bottom:6px">
         <div class="row" style="margin-bottom:6px">
-          <input id="sf-lat" type="number" step="0.01" placeholder="Lat (18.52)" required>
-          <input id="sf-lon" type="number" step="0.01" placeholder="Lon (73.86)" required>
+          <input id="sf-lat" type="number" min="-90" max="90" step="0.01" placeholder="Lat (18.52)" aria-label="Latitude" required>
+          <input id="sf-lon" type="number" min="-180" max="180" step="0.01" placeholder="Lon (73.86)" aria-label="Longitude" required>
         </div>
         <div class="row" style="margin-bottom:6px">
-          <input id="sf-date" type="text" placeholder="Date (Mar 2027)" required>
+          <input id="sf-date" type="text" maxlength="40" placeholder="Date (Mar 2027)" aria-label="Event date" required>
           <select id="sf-theme" aria-label="Hackathon theme">${Object.keys(THEMES).map(k => `<option value="${k}">${k}</option>`).join("")}</select>
         </div>
-        <textarea id="sf-desc" rows="2" placeholder="Organizer, website URL, prize sponsor & judging details" style="margin-bottom:6px"></textarea>
+        <textarea id="sf-desc" rows="2" maxlength="1000" placeholder="Organizer, website URL, prize sponsor & judging details" aria-label="Event details" style="margin-bottom:6px"></textarea>
+        <div id="sf-err" class="bad" style="font-size:12.5px;margin-bottom:6px" aria-live="polite"></div>
         <button class="go" type="submit" id="sf-btn">Verify &amp; add to 3D globe</button>
       </form>
     </div>
@@ -1104,16 +1123,21 @@ document.addEventListener("keydown", e => {
 document.addEventListener("submit", async e => {
   if (e.target.id !== "sub-form") return;
   e.preventDefault();
-  const payload = {
-    name: $("#sf-name").value.trim(),
-    location: $("#sf-loc").value.trim(),
-    lat: parseFloat($("#sf-lat").value),
-    lon: parseFloat($("#sf-lon").value),
-    date: $("#sf-date").value.trim(),
-    theme: $("#sf-theme").value,
-    description: $("#sf-desc").value.trim()
-  };
-  if (!BE.online) return note("Start server.py backend to persist new hackathons.", 1);
+  const errEl = $("#sf-err");
+  const setErr = msg => { if (errEl) errEl.textContent = msg; note(msg, 1); };
+  if (errEl) errEl.textContent = "";
+  const name = $("#sf-name").value.trim();
+  const loc = $("#sf-loc").value.trim();
+  const lat = parseFloat($("#sf-lat").value);
+  const lon = parseFloat($("#sf-lon").value);
+  const date = $("#sf-date").value.trim();
+  const themeVal = $("#sf-theme").value;
+  const desc = $("#sf-desc").value.trim();
+  if (name.length < 2 || loc.length < 2 || date.length < 2) return setErr("Please fill in event name, city/country, and date.");
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) return setErr("Latitude must be between -90 and 90.");
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) return setErr("Longitude must be between -180 and 180.");
+  const payload = { name, location: loc, lat, lon, date, theme: themeVal, description: desc };
+  if (!BE.online) return setErr("Start server.py backend to persist new hackathons.");
   const btn = $("#sf-btn");
   btn.disabled = true; btn.textContent = "Verifying & saving…";
   try {
@@ -1130,7 +1154,7 @@ document.addEventListener("submit", async e => {
     note(`Added "${mapped.n}" (Trust ${score(mapped)}) to the 3D globe!`);
     choose(EV.length - 1);
   } catch (err) {
-    note(err.message || "Could not submit event.", 1);
+    setErr(err.message || "Could not submit event.");
   } finally {
     btn.disabled = false; btn.textContent = "Verify & add to 3D globe";
   }
@@ -1166,14 +1190,15 @@ document.addEventListener("click", async e => {
   else if (b.id === "zo") { if (window.Eventra3D) window.Eventra3D.zoomBy(-1); }
   else if (b.id === "tl") { if (window.Eventra3D) window.Eventra3D.cycleTilt(); }
   else if (b.id === "ev") evaluate();
-  else if (b.id === "pl") { LE = EV[sel].n; theme = EV[sel].t; tab = "ideas"; sel = null; if (window.Eventra3D) window.Eventra3D.select(null); makeIdea(); }
+  else if (b.id === "pl") { busy = false; LE = EV[sel].n; theme = EV[sel].t; tab = "ideas"; sel = null; if (window.Eventra3D) window.Eventra3D.select(null); makeIdea(); }
   else if (b.id === "askev") {
+    busy = false;
     const ev = EV[sel];
     tab = "ai"; sel = null;
     if (window.Eventra3D) window.Eventra3D.select(null);
     sendChat(`Analyze ${ev.n} in ${ev.c} and explain its score of ${score(ev)}.`);
   }
-  else if (b.dataset.t) { tab = b.dataset.t; sel = null; if (window.Eventra3D) window.Eventra3D.select(null); render(); }
+  else if (b.dataset.t) { busy = false; tab = b.dataset.t; sel = null; if (window.Eventra3D) window.Eventra3D.select(null); render(); }
   else if (b.dataset.tf) { themeFilter = b.dataset.tf; render(); }
   else if (b.dataset.kf) { kindFilter = b.dataset.kf; render(); }
   else if (b.dataset.th) { theme = b.dataset.th; window.IDEA = ""; render(); }
@@ -1294,32 +1319,26 @@ const pn = $("#panel"), up = $("#up");
 pn.addEventListener("scroll", () => up.classList.toggle("on", pn.scrollTop > 260), { passive: true });
 up.onclick = () => pn.scrollTo({ top: 0, behavior: RM ? "auto" : "smooth" });
 
-/* Pointer Spotlight & Magnetic Cursor */
+/* Mobile Bottom Sheet Toggle */
+let sheetState = "half";
+const sheetTgl = $("#sheet-tgl"), sheetLbl = $("#sheet-lbl");
+function setSheet(mode) {
+  sheetState = mode;
+  document.body.classList.toggle("sheet-min", mode === "min");
+  document.body.classList.toggle("sheet-full", mode === "full");
+  if (sheetLbl) sheetLbl.textContent = mode === "min" ? "Show Panel ▲" : mode === "full" ? "Half View" : "View 3D Globe ▼";
+}
+if (sheetTgl) {
+  sheetTgl.onclick = () => setSheet(sheetState === "half" ? "min" : sheetState === "min" ? "full" : "half");
+}
+
+/* Hero Spotlight (no background trailing cursor) */
 const hero = $("#hero");
-addEventListener("pointermove", e => {
-  hero.style.setProperty("--mx", e.clientX + "px");
-  hero.style.setProperty("--my", e.clientY + "px");
-}, { passive: true });
-if (fine && !RM) {
-  const c = $("#cur");
-  let x = 0, y = 0, cx = 0, cy = 0, m = null;
-  addEventListener("pointermove", e => {
-    x = e.clientX; y = e.clientY;
-    c.style.opacity = 1;
-    c.classList.toggle("big", !!e.target.closest("button,summary,input,select,textarea,.card"));
-    const b = e.target.closest(".go");
-    if (m && m !== b) { m.style.translate = ""; m = null; }
-    if (b) {
-      const r = b.getBoundingClientRect();
-      b.style.translate = ((e.clientX - r.left - r.width / 2) * 0.16) + "px " + ((e.clientY - r.top - r.height / 2) * 0.24) + "px";
-      m = b;
-    }
+if (hero && fine && !RM) {
+  hero.addEventListener("pointermove", e => {
+    hero.style.setProperty("--mx", e.clientX + "px");
+    hero.style.setProperty("--my", e.clientY + "px");
   }, { passive: true });
-  (function f() {
-    cx += (x - cx) * 0.18; cy += (y - cy) * 0.18;
-    c.style.transform = `translate3d(${cx}px,${cy}px,0)`;
-    requestAnimationFrame(f);
-  })();
 }
 
 /* Guided Demo */

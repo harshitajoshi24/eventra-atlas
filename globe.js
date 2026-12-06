@@ -40,8 +40,9 @@ const zBase = () => wide() ? 3.15 : 4.55;
 
 /* ---------- Scene & Renderer ---------- */
 const cv = $("#g");
-const ren = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true, powerPreference: "high-performance" });
-ren.setPixelRatio(Math.min(devicePixelRatio, 2));
+const ren = new THREE.WebGLRenderer({ canvas: cv, antialias: wide(), alpha: true, powerPreference: "high-performance" });
+const targetDpr = () => wide() ? Math.min(devicePixelRatio, 1.75) : Math.min(devicePixelRatio, 1.25);
+ren.setPixelRatio(targetDpr());
 
 const scn = new THREE.Scene();
 const cam = new THREE.PerspectiveCamera(44, 1, 0.1, 120);
@@ -404,7 +405,9 @@ function rebuildBeacons(events, scoreFn, verdictFn) {
     pillarsMesh.setColorAt(i, tmpCol);
     headsMesh.setColorAt(i, tmpCol);
     ringsMesh.setColorAt(i, tmpCol);
-    return { pos, dir, baseH, hex };
+    const pQuat = new THREE.Quaternion().setFromUnitVectors(upVec, dir);
+    const rQuat = new THREE.Quaternion().setFromUnitVectors(zVec, dir);
+    return { pos, dir, baseH, hex, pQuat, rQuat };
   });
 
   pillarsMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -458,8 +461,7 @@ function updateBeacons(t) {
 
     // Pillar
     dummy.position.copy(m.pos);
-    tmpQ.setFromUnitVectors(upVec, m.dir);
-    dummy.quaternion.copy(tmpQ);
+    dummy.quaternion.copy(m.pQuat);
     dummy.scale.set(isSel ? 1.8 : isHov ? 1.45 : vis ? 1.0 : 0.45, hScale, isSel ? 1.8 : isHov ? 1.45 : vis ? 1.0 : 0.45);
     dummy.updateMatrix();
     pillarsMesh.setMatrixAt(i, dummy.matrix);
@@ -476,8 +478,7 @@ function updateBeacons(t) {
     const ph = ((t + i * 0.37) % 1.8) / 1.8;
     const ringS = vis ? (isSel ? 1.6 + ph * 3.4 : 1 + ph * 2.4) : 0.001;
     dummy.position.copy(m.pos).addScaledVector(m.dir, 0.004);
-    tmpQ.setFromUnitVectors(zVec, m.dir);
-    dummy.quaternion.copy(tmpQ);
+    dummy.quaternion.copy(m.rQuat);
     dummy.scale.setScalar(ringS);
     dummy.updateMatrix();
     ringsMesh.setMatrixAt(i, dummy.matrix);
@@ -514,7 +515,7 @@ const Mp = { on: false, lon: 78, lat: 20, z: 3, tlon: 78, tlat: 20, tz: 3, tilt:
 const mu = lo => (lo + 180) / 360;
 const mvv = la => (1 - Math.log(Math.tan(Math.PI / 4 + Math.max(-85, Math.min(85, la)) * D / 2)) / Math.PI) / 2;
 
-let mapLoaded = false, mapLoading = false, CT = [], CN = [];
+let mapLoaded = false, mapLoading = false, mapDirty = true, CT = [], CN = [];
 async function ensureMapData() {
   if (mapLoaded || mapLoading) return;
   mapLoading = true;
@@ -535,6 +536,7 @@ async function ensureMapData() {
       })
     }));
     mapLoaded = true;
+    mapDirty = true;
   } catch (e) {
     console.warn("Map data error:", e);
   } finally {
@@ -546,16 +548,18 @@ const css = e => "#" + colorHexFor(e).toString(16).padStart(6, "0");
 let hits = [], md = null, mm = 0, mapHoverIdx = null;
 
 function msize() {
-  const d = Math.min(devicePixelRatio, 2);
+  const d = Math.min(devicePixelRatio, 1.75);
   mc.width = innerWidth * d;
   mc.height = innerHeight * d;
   mx.setTransform(d, 0, 0, d, 0, 0);
+  mapDirty = true;
 }
 function setCenter(u, v) {
   u = ((u % 1) + 1) % 1;
   v = Math.max(0.03, Math.min(0.97, v));
   Mp.lon = Mp.tlon = u * 360 - 180;
   Mp.lat = Mp.tlat = Math.atan(Math.sinh(Math.PI * (1 - 2 * v))) / D;
+  mapDirty = true;
 }
 function openMap() {
   ensureMapData();
@@ -567,6 +571,7 @@ function openMap() {
     lon = EV_LIST[SEL_IDX].lon;
   }
   Object.assign(Mp, { on: true, lon, lat, tlon: lon, tlat: lat, z: 2.8, tz: SEL_IDX !== null ? 7.5 : 4.2 });
+  mapDirty = true;
   mc.classList.add("on");
 }
 function closeMap() {
@@ -604,6 +609,7 @@ mc.addEventListener("pointermove", e => {
       const d = Math.hypot(h[0] - e.clientX, h[1] - e.clientY);
       if (d < bd) { bd = d; b = h[2]; }
     }
+    if (b !== mapHoverIdx) mapDirty = true;
     mapHoverIdx = b;
     mc.style.cursor = b !== null ? "pointer" : "grab";
     ON_HOVER(b, e.clientX, e.clientY);
@@ -623,6 +629,9 @@ mc.addEventListener("pointerup", e => {
 
 function mapTick(t) {
   if (!Mp.on) return;
+  const moving = Math.abs(Mp.tlon - Mp.lon) > 1e-4 || Math.abs(Mp.tlat - Mp.lat) > 1e-4 || Math.abs(Mp.tz - Mp.z) > 1e-4 || Math.abs(Mp.tt - Mp.tilt) > 1e-4;
+  if (!moving && !mapDirty && !scanRing.visible) return;
+  mapDirty = false;
   Mp.lon += (Mp.tlon - Mp.lon) * 0.09;
   Mp.lat += (Mp.tlat - Mp.lat) * 0.09;
   Mp.z += (Mp.tz - Mp.z) * 0.09;
@@ -756,10 +765,11 @@ function mapTick(t) {
 /* ---------- 9. Resize & Pointer Interaction on 3D Globe ---------- */
 function size() {
   msize();
+  ren.setPixelRatio(targetDpr());
   ren.setSize(innerWidth, innerHeight, false);
   cam.aspect = innerWidth / innerHeight;
   cam.updateProjectionMatrix();
-  G.position.set(wide() ? 0.56 : 0, wide() ? 0 : 0.68, 0);
+  G.position.set(wide() ? 0.56 : 0, wide() ? 0 : 0.34, 0);
   atmInner.position.copy(G.position);
   atmOuter.position.copy(G.position);
   orbitGroup.position.copy(G.position);
@@ -901,9 +911,10 @@ setTimeout(() => { if (!mapLoaded && !mapLoading) ensureMapData(); }, 2500);
 /* ---------- 11. Public Bridge API ---------- */
 window.Eventra3D = {
   setEvents: rebuildBeacons,
-  setVisibleMask: mask => { VIS_MASK = mask; },
+  setVisibleMask: mask => { VIS_MASK = mask; mapDirty = true; },
   select: (i) => {
     SEL_IDX = i;
+    mapDirty = true;
     if (i === null) {
       scanRing.visible = false;
       reticleGroup.visible = false;
