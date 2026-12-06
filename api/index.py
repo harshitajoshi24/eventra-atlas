@@ -1,4 +1,4 @@
-"""Vercel Python Serverless adapter for Eventra API endpoints."""
+"""Vercel Python WSGI entrypoint wrapper."""
 import os
 import pathlib
 import sys
@@ -10,4 +10,8 @@ if str(ROOT_DIR) not in sys.path:
 os.environ.setdefault("EVENTRA_DATA", "/tmp/eventra_data")
 os.environ.setdefault("EVENTRA_ROOT", str(ROOT_DIR / "dist" if (ROOT_DIR / "dist").is_dir() else ROOT_DIR))
 
-from server import H as handler  # noqa: E402,F401
+import server  # noqa: E402
+
+
+def application(environ, start_response):
+    return server.application(environ, start_response)

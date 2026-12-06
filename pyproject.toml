@@ -1,0 +1,8 @@
+[project]
+name = "eventra-atlas"
+version = "2.1.0"
+description = "Eventra — AI-Verified Hackathon Atlas on a 3D WebGL Globe"
+requires-python = ">=3.12"
+
+[tool.vercel]
+entrypoint = "server.py:application"

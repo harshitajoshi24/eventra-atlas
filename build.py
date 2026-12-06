@@ -79,9 +79,6 @@ SEC = {
 )
 vercel_cfg = {
     "version": 2,
-    "rewrites": [
-        {"source": "/api/(.*)", "destination": "/api/index.py"},
-    ],
     "headers": [
         {"source": "/(.*)", "headers": [{"key": k, "value": v} for k, v in SEC.items()]},
         {"source": "/(sw.js|index.html|app.js|globe.js|styles.css)", "headers": [{"key": "Cache-Control", "value": "no-cache"}]},
@@ -93,11 +90,10 @@ vercel_cfg = {
     "buildCommand": "python3 build.py",
     "outputDirectory": "dist",
     "functions": {
-        "api/index.py": {
-            "includeFiles": "events.json"
+        "server.py": {
+            "includeFiles": "{events.json,dist/**}"
         }
     },
-    "rewrites": [{"source": "/api/(.*)", "destination": "/api/index.py"}],
     "headers": vercel_cfg["headers"],
 }, indent=2), encoding="utf-8")
 

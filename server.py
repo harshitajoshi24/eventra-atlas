@@ -19,6 +19,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -29,8 +30,16 @@ from urllib.parse import parse_qs, urlparse
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 DEFAULT_ROOT = BASE_DIR / "dist" if (BASE_DIR / "dist").is_dir() else BASE_DIR
 ROOT = pathlib.Path(os.environ.get("EVENTRA_ROOT", DEFAULT_ROOT)).resolve()
-DATA_DIR = pathlib.Path(os.environ.get("EVENTRA_DATA", BASE_DIR / "data")).resolve()
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+_default_data = BASE_DIR / "data"
+DATA_DIR = pathlib.Path(os.environ.get("EVENTRA_DATA", _default_data)).resolve()
+try:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _probe = DATA_DIR / ".wprobe"
+    _probe.write_bytes(b"1")
+    _probe.unlink(missing_ok=True)
+except OSError:
+    DATA_DIR = pathlib.Path(tempfile.gettempdir()) / "eventra_data"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "eventra.db"
 
 PORT = int(os.environ.get("PORT", "8000"))
@@ -826,6 +835,262 @@ def asset(p):
     return CACHE[p]
 
 
+STATUS_TEXT = {
+    200: "OK", 201: "Created", 400: "Bad Request", 404: "Not Found",
+    405: "Method Not Allowed", 413: "Payload Too Large", 429: "Too Many Requests",
+    500: "Internal Server Error",
+}
+
+
+def _build_resp(code, body, ctype, accept_encoding="", extra=None):
+    gz = None
+    if isinstance(body, tuple):
+        body, gz = body
+    if gz and "gzip" in accept_encoding:
+        body = gz
+        ce = True
+    else:
+        ce = False
+    hdrs = [("Content-Type", ctype), ("Content-Length", str(len(body)))]
+    if ce:
+        hdrs.append(("Content-Encoding", "gzip"))
+        hdrs.append(("Vary", "Accept-Encoding"))
+    for k, v in {**SEC, **(extra or {})}.items():
+        hdrs.append((k, v))
+    return code, STATUS_TEXT.get(code, "OK"), hdrs, body
+
+
+def _json_resp(code, obj, accept_encoding="", extra=None):
+    return _build_resp(code, json.dumps(obj).encode(), "application/json", accept_encoding, {"Cache-Control": "no-store", **(extra or {})})
+
+
+def _parse_json_body(raw_body):
+    if len(raw_body) > 32768:
+        raise Bad(413, "body_too_large")
+    try:
+        j = json.loads(raw_body or b"{}")
+    except Exception:
+        raise Bad(400, "invalid_json")
+    if not isinstance(j, dict):
+        raise Bad(400, "invalid_json")
+    return j
+
+
+def handle_api(method, u, ip, raw_body, accept_encoding=""):
+    if limited(ip, "api", 180) or (u.path.startswith("/api/ai/") and limited(ip, "ai", 30)):
+        return _json_resp(429, {"error": "rate_limited"}, accept_encoding, {"Retry-After": "60"})
+    qs = {k: v[0] for k, v in parse_qs(u.query).items()}
+
+    if u.path == "/api/health" and method == "GET":
+        with EVENTS_LOCK:
+            ev_count = len(EVENTS)
+        return _json_resp(200, {
+            "status": "ok",
+            "uptime_s": int(time.time() - START),
+            "events": ev_count,
+            "ai": True,
+            "ai_engine": ACTIVE_ENGINE,
+            "db": "sqlite",
+        }, accept_encoding)
+
+    if u.path == "/api/trust/integrity" and method == "GET":
+        return _json_resp(200, compute_integrity_report(), accept_encoding)
+
+    if u.path == "/api/trust/domain" and method == "POST":
+        url_val = str(_parse_json_body(raw_body).get("url", "")).strip()
+        if not url_val or len(url_val) > 300:
+            raise Bad(400, "invalid_url")
+        res = analyze_url_domain(url_val)
+        if not res.get("valid"):
+            raise Bad(400, res.get("error", "invalid_url"))
+        return _json_resp(200, res, accept_encoding)
+
+    if u.path == "/api/events" and method == "GET":
+        try:
+            lim = int(qs.get("limit", "20"))
+            pg = int(qs.get("page", "1"))
+            mn = int(qs.get("min", "0"))
+        except ValueError:
+            raise Bad(400, "invalid_number")
+        if not (1 <= lim <= 500 and pg >= 1 and 0 <= mn <= 100):
+            raise Bad(400, "invalid_range")
+        th = qs.get("theme")
+        kind = qs.get("kind")
+        q = qs.get("q", "").lower()
+        co = qs.get("country", "").lower()
+        srt = qs.get("sort", "score")
+        if th and th not in THEMES:
+            raise Bad(400, "invalid_theme")
+        if len(q) > 60 or len(co) > 40:
+            raise Bad(400, "invalid_text")
+        with EVENTS_LOCK:
+            snapshot = list(EVENTS)
+        r = [
+            e for e in snapshot
+            if (not th or e["theme"] == th)
+            and (not kind or e["kind"] == kind)
+            and e["score"] >= mn
+            and (not co or e["location"].lower().endswith(", " + co))
+            and q in (e["name"] + " " + e["location"] + " " + e["theme"] + " " + e["date"]).lower()
+        ]
+        if srt == "alpha":
+            r.sort(key=lambda e: e["name"].lower())
+        elif srt == "dated":
+            r.sort(key=lambda e: (0 if e["kind"] == "dated" else 1 if e["kind"] == "recurring" else 2, -e["score"]))
+        else:
+            r.sort(key=lambda e: -e["score"])
+        facets = dict(collections.Counter(e["theme"] for e in r))
+        return _json_resp(200, {"total": len(r), "page": pg, "limit": lim, "facets": facets, "items": r[(pg - 1) * lim : pg * lim]}, accept_encoding)
+
+    if u.path == "/api/events/submit" and method == "POST":
+        j = _parse_json_body(raw_body)
+        name = str(j.get("name", "")).strip()
+        loc = str(j.get("location", "")).strip()
+        date = str(j.get("date", "")).strip()
+        th = str(j.get("theme", "AI")).strip()
+        desc = str(j.get("description", "")).strip()
+        try:
+            lat = float(j.get("lat"))
+            lon = float(j.get("lon"))
+        except (TypeError, ValueError):
+            raise Bad(400, "invalid_coordinates")
+        if not (2 <= len(name) <= 80 and 2 <= len(loc) <= 80 and 2 <= len(date) <= 40 and th in THEMES):
+            raise Bad(400, "invalid_event_fields")
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise Bad(400, "coordinates_out_of_range")
+
+        analysis = analyze_listing_text(f"{name} {loc} {date} {desc}")
+        sc = analysis["overall"]
+        subs = [analysis["scores"]["identity"], analysis["scores"]["prize"], analysis["scores"]["judging"], analysis["scores"]["reviews"]]
+        ev_obj = {
+            "name": name,
+            "location": loc,
+            "lat": round(lat, 3),
+            "lon": round(lon, 3),
+            "date": date,
+            "theme": th,
+            "kind": "dated",
+            "score": sc,
+            "subscores": subs,
+            "source": "Community Submitted (Verified)",
+        }
+        with DB_LOCK:
+            con = sqlite3.connect(DB_PATH)
+            con.execute(
+                "INSERT INTO custom_events(name,location,lat,lon,date,theme,kind,score,subscores,source,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (name, loc, ev_obj["lat"], ev_obj["lon"], date, th, "dated", sc, json.dumps(subs), ev_obj["source"], int(time.time())),
+            )
+            con.commit()
+            con.close()
+        with EVENTS_LOCK:
+            EVENTS.append(ev_obj)
+        seal = sign_attestation(f"Submitted event: {name}", sc, hashlib.sha256(name.encode()).hexdigest()[:16])
+        return _json_resp(201, {"event": ev_obj, "attestation": seal}, accept_encoding)
+
+    if u.path == "/api/ai/ask" and method == "POST":
+        q = _parse_json_body(raw_body).get("q")
+        if not isinstance(q, str) or not 2 <= len(q.strip()) <= 300:
+            raise Bad(400, "invalid_query")
+        f, eng = ask_ai(q.strip())
+        return _json_resp(200, {"filters": f, "engine": eng}, accept_encoding)
+
+    if u.path == "/api/ai/scan" and method == "POST":
+        txt = _parse_json_body(raw_body).get("text")
+        if not isinstance(txt, str) or len(txt.strip()) < 20:
+            raise Bad(400, "invalid_listing_text")
+        return _json_resp(200, scan_ai(txt.strip()[:8000]), accept_encoding)
+
+    if u.path == "/api/ai/ideas" and method == "POST":
+        j = _parse_json_body(raw_body)
+        th = j.get("theme", "AI")
+        if th not in THEMES:
+            th = "AI"
+        ev_name = str(j.get("event", ""))[:80]
+        return _json_resp(200, generate_idea_blueprint(th, ev_name), accept_encoding)
+
+    if u.path == "/api/ai/chat" and method == "POST":
+        q = _parse_json_body(raw_body).get("q")
+        if not isinstance(q, str) or not 2 <= len(q.strip()) <= 300:
+            raise Bad(400, "invalid_query")
+        return _json_resp(200, chat_copilot(q.strip()), accept_encoding)
+
+    if u.path == "/api/attest" and method == "POST":
+        j = _parse_json_body(raw_body)
+        l, s, e = j.get("label"), j.get("score"), j.get("evidence", "")
+        if not (isinstance(l, str) and 1 <= len(l) <= 80 and isinstance(s, int) and not isinstance(s, bool) and 0 <= s <= 100 and isinstance(e, str) and len(e) <= 128):
+            raise Bad(400, "invalid_receipt")
+        return _json_resp(200, sign_attestation(l, s, e), accept_encoding)
+
+    if u.path == "/api/verify" and method == "POST":
+        j = _parse_json_body(raw_body)
+        b, m = j.get("body"), j.get("mac")
+        if not (isinstance(b, str) and isinstance(m, str) and len(b) <= 1024 and len(m) <= 128):
+            raise Bad(400, "invalid_receipt")
+        return _json_resp(200, {"valid": hmac.compare_digest(hmac.new(SECRET, b.encode(), hashlib.sha256).hexdigest(), m)}, accept_encoding)
+
+    if u.path == "/api/ledger" and method == "GET":
+        with DB_LOCK:
+            con = sqlite3.connect(DB_PATH)
+            rows = con.execute("SELECT id,label,score,evidence,body,mac,created_at FROM attestations ORDER BY id DESC LIMIT 25").fetchall()
+            con.close()
+        items = [{"id": r[0], "label": r[1], "score": r[2], "evidence": r[3], "body": r[4], "mac": r[5], "created_at": r[6]} for r in rows]
+        return _json_resp(200, {"count": len(items), "items": items}, accept_encoding)
+
+    raise Bad(404, "not_found")
+
+
+def dispatch_request(method, raw_path, accept_encoding="", raw_body=b"", client_ip="127.0.0.1"):
+    try:
+        u = urlparse(raw_path)
+        if u.path.startswith("/api/"):
+            return handle_api(method, u, client_ip, raw_body, accept_encoding)
+        if method != "GET":
+            raise Bad(405, "method_not_allowed")
+        p = (ROOT / "index.html") if u.path == "/" else (ROOT / u.path.lstrip("/")).resolve()
+        if not (p == ROOT / "index.html" or str(p).startswith(str(ROOT) + os.sep)) or not p.is_file():
+            not_found_p = ROOT / "404.html"
+            if not not_found_p.is_file():
+                not_found_p = BASE_DIR / "404.html"
+            return _build_resp(404, asset(not_found_p), "text/html; charset=utf-8", accept_encoding)
+        ct = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        if p.suffix == ".webmanifest":
+            ct = "application/manifest+json"
+        cc = "no-cache" if p.name in ("index.html", "app.js", "globe.js", "styles.css", "sw.js", "events.json") else "public, max-age=604800"
+        return _build_resp(
+            200,
+            asset(p),
+            ct + ("; charset=utf-8" if ct.startswith("text/") or ct.endswith("javascript") else ""),
+            accept_encoding,
+            {"Cache-Control": cc},
+        )
+    except Bad as b:
+        return _json_resp(b.code, {"error": b.msg}, accept_encoding)
+    except Exception as e:
+        print("server error:", type(e).__name__, e, file=sys.stderr)
+        return _json_resp(500, {"error": "internal"}, accept_encoding)
+
+
+def application(environ, start_response):
+    """PEP 3333 WSGI entrypoint for Vercel Python runtime."""
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    path = environ.get("PATH_INFO", "/")
+    qs = environ.get("QUERY_STRING", "")
+    raw_path = f"{path}?{qs}" if qs else path
+    accept_enc = environ.get("HTTP_ACCEPT_ENCODING", "")
+    ip = environ.get("HTTP_X_FORWARDED_FOR", environ.get("REMOTE_ADDR", "127.0.0.1")).split(",")[0].strip()
+    try:
+        clen = int(environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        clen = 0
+    if clen > 32768:
+        code, msg, hdrs, body = _json_resp(413, {"error": "body_too_large"}, accept_enc)
+    else:
+        raw_body = environ["wsgi.input"].read(clen) if clen > 0 and "wsgi.input" in environ else b""
+        code, msg, hdrs, body = dispatch_request(method, raw_path, accept_enc, raw_body, ip)
+    start_response(f"{code} {msg}", hdrs)
+    return [body]
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "Eventra/2.1"
     protocol_version = "HTTP/1.1"
@@ -833,230 +1098,28 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def send(self, code, body, ctype, extra=None):
-        gz = None
-        if isinstance(body, tuple):
-            body, gz = body
-        if gz and "gzip" in self.headers.get("Accept-Encoding", ""):
-            body = gz
-            ce = True
+    def handle_(self, method):
+        try:
+            clen = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            code, _, hdrs, body = _json_resp(400, {"error": "bad_length"})
         else:
-            ce = False
+            if clen > 32768:
+                code, _, hdrs, body = _json_resp(413, {"error": "body_too_large"})
+            else:
+                raw_body = self.rfile.read(clen) if clen > 0 else b""
+                code, _, hdrs, body = dispatch_request(
+                    method,
+                    self.path,
+                    self.headers.get("Accept-Encoding", ""),
+                    raw_body,
+                    self.client_address[0],
+                )
         self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        if ce:
-            self.send_header("Content-Encoding", "gzip")
-            self.send_header("Vary", "Accept-Encoding")
-        for k, v in {**SEC, **(extra or {})}.items():
+        for k, v in hdrs:
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
-
-    def js(self, code, obj, extra=None):
-        self.send(code, json.dumps(obj).encode(), "application/json", {"Cache-Control": "no-store", **(extra or {})})
-
-    def body(self):
-        try:
-            n = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            raise Bad(400, "bad_length")
-        if n > 32768:
-            raise Bad(413, "body_too_large")
-        try:
-            j = json.loads(self.rfile.read(n) or b"{}")
-        except Exception:
-            raise Bad(400, "invalid_json")
-        if not isinstance(j, dict):
-            raise Bad(400, "invalid_json")
-        return j
-
-    def api(self, method, u):
-        ip = self.client_address[0]
-        if limited(ip, "api", 180) or (u.path.startswith("/api/ai/") and limited(ip, "ai", 30)):
-            return self.js(429, {"error": "rate_limited"}, {"Retry-After": "60"})
-        qs = {k: v[0] for k, v in parse_qs(u.query).items()}
-
-        if u.path == "/api/health" and method == "GET":
-            with EVENTS_LOCK:
-                ev_count = len(EVENTS)
-            return self.js(200, {
-                "status": "ok",
-                "uptime_s": int(time.time() - START),
-                "events": ev_count,
-                "ai": True,
-                "ai_engine": ACTIVE_ENGINE,
-                "db": "sqlite",
-            })
-
-        if u.path == "/api/trust/integrity" and method == "GET":
-            return self.js(200, compute_integrity_report())
-
-        if u.path == "/api/trust/domain" and method == "POST":
-            url_val = str(self.body().get("url", "")).strip()
-            if not url_val or len(url_val) > 300:
-                raise Bad(400, "invalid_url")
-            res = analyze_url_domain(url_val)
-            if not res.get("valid"):
-                raise Bad(400, res.get("error", "invalid_url"))
-            return self.js(200, res)
-
-        if u.path == "/api/events" and method == "GET":
-            try:
-                lim = int(qs.get("limit", "20"))
-                pg = int(qs.get("page", "1"))
-                mn = int(qs.get("min", "0"))
-            except ValueError:
-                raise Bad(400, "invalid_number")
-            if not (1 <= lim <= 500 and pg >= 1 and 0 <= mn <= 100):
-                raise Bad(400, "invalid_range")
-            th = qs.get("theme")
-            kind = qs.get("kind")
-            q = qs.get("q", "").lower()
-            co = qs.get("country", "").lower()
-            srt = qs.get("sort", "score")
-            if th and th not in THEMES:
-                raise Bad(400, "invalid_theme")
-            if len(q) > 60 or len(co) > 40:
-                raise Bad(400, "invalid_text")
-            with EVENTS_LOCK:
-                snapshot = list(EVENTS)
-            r = [
-                e for e in snapshot
-                if (not th or e["theme"] == th)
-                and (not kind or e["kind"] == kind)
-                and e["score"] >= mn
-                and (not co or e["location"].lower().endswith(", " + co))
-                and q in (e["name"] + " " + e["location"] + " " + e["theme"] + " " + e["date"]).lower()
-            ]
-            if srt == "alpha":
-                r.sort(key=lambda e: e["name"].lower())
-            elif srt == "dated":
-                r.sort(key=lambda e: (0 if e["kind"] == "dated" else 1 if e["kind"] == "recurring" else 2, -e["score"]))
-            else:
-                r.sort(key=lambda e: -e["score"])
-            facets = dict(collections.Counter(e["theme"] for e in r))
-            return self.js(200, {"total": len(r), "page": pg, "limit": lim, "facets": facets, "items": r[(pg - 1) * lim : pg * lim]})
-
-        if u.path == "/api/events/submit" and method == "POST":
-            j = self.body()
-            name = str(j.get("name", "")).strip()
-            loc = str(j.get("location", "")).strip()
-            date = str(j.get("date", "")).strip()
-            th = str(j.get("theme", "AI")).strip()
-            desc = str(j.get("description", "")).strip()
-            try:
-                lat = float(j.get("lat"))
-                lon = float(j.get("lon"))
-            except (TypeError, ValueError):
-                raise Bad(400, "invalid_coordinates")
-            if not (2 <= len(name) <= 80 and 2 <= len(loc) <= 80 and 2 <= len(date) <= 40 and th in THEMES):
-                raise Bad(400, "invalid_event_fields")
-            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-                raise Bad(400, "coordinates_out_of_range")
-
-            analysis = analyze_listing_text(f"{name} {loc} {date} {desc}")
-            sc = analysis["overall"]
-            subs = [analysis["scores"]["identity"], analysis["scores"]["prize"], analysis["scores"]["judging"], analysis["scores"]["reviews"]]
-            ev_obj = {
-                "name": name,
-                "location": loc,
-                "lat": round(lat, 3),
-                "lon": round(lon, 3),
-                "date": date,
-                "theme": th,
-                "kind": "dated",
-                "score": sc,
-                "subscores": subs,
-                "source": "Community Submitted (Verified)",
-            }
-            with DB_LOCK:
-                con = sqlite3.connect(DB_PATH)
-                con.execute(
-                    "INSERT INTO custom_events(name,location,lat,lon,date,theme,kind,score,subscores,source,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (name, loc, ev_obj["lat"], ev_obj["lon"], date, th, "dated", sc, json.dumps(subs), ev_obj["source"], int(time.time())),
-                )
-                con.commit()
-                con.close()
-            with EVENTS_LOCK:
-                EVENTS.append(ev_obj)
-            seal = sign_attestation(f"Submitted event: {name}", sc, hashlib.sha256(name.encode()).hexdigest()[:16])
-            return self.js(201, {"event": ev_obj, "attestation": seal})
-
-        if u.path == "/api/ai/ask" and method == "POST":
-            q = self.body().get("q")
-            if not isinstance(q, str) or not 2 <= len(q.strip()) <= 300:
-                raise Bad(400, "invalid_query")
-            f, eng = ask_ai(q.strip())
-            return self.js(200, {"filters": f, "engine": eng})
-
-        if u.path == "/api/ai/scan" and method == "POST":
-            txt = self.body().get("text")
-            if not isinstance(txt, str) or len(txt.strip()) < 20:
-                raise Bad(400, "invalid_listing_text")
-            return self.js(200, scan_ai(txt.strip()[:8000]))
-
-        if u.path == "/api/ai/ideas" and method == "POST":
-            j = self.body()
-            th = j.get("theme", "AI")
-            if th not in THEMES:
-                th = "AI"
-            ev_name = str(j.get("event", ""))[:80]
-            return self.js(200, generate_idea_blueprint(th, ev_name))
-
-        if u.path == "/api/ai/chat" and method == "POST":
-            q = self.body().get("q")
-            if not isinstance(q, str) or not 2 <= len(q.strip()) <= 300:
-                raise Bad(400, "invalid_query")
-            return self.js(200, chat_copilot(q.strip()))
-
-        if u.path == "/api/attest" and method == "POST":
-            j = self.body()
-            l, s, e = j.get("label"), j.get("score"), j.get("evidence", "")
-            if not (isinstance(l, str) and 1 <= len(l) <= 80 and isinstance(s, int) and not isinstance(s, bool) and 0 <= s <= 100 and isinstance(e, str) and len(e) <= 128):
-                raise Bad(400, "invalid_receipt")
-            return self.js(200, sign_attestation(l, s, e))
-
-        if u.path == "/api/verify" and method == "POST":
-            j = self.body()
-            b, m = j.get("body"), j.get("mac")
-            if not (isinstance(b, str) and isinstance(m, str) and len(b) <= 1024 and len(m) <= 128):
-                raise Bad(400, "invalid_receipt")
-            return self.js(200, {"valid": hmac.compare_digest(hmac.new(SECRET, b.encode(), hashlib.sha256).hexdigest(), m)})
-
-        if u.path == "/api/ledger" and method == "GET":
-            with DB_LOCK:
-                con = sqlite3.connect(DB_PATH)
-                rows = con.execute("SELECT id,label,score,evidence,body,mac,created_at FROM attestations ORDER BY id DESC LIMIT 25").fetchall()
-                con.close()
-            items = [{"id": r[0], "label": r[1], "score": r[2], "evidence": r[3], "body": r[4], "mac": r[5], "created_at": r[6]} for r in rows]
-            return self.js(200, {"count": len(items), "items": items})
-
-        raise Bad(404, "not_found")
-
-    def handle_(self, method):
-        try:
-            u = urlparse(self.path)
-            if u.path.startswith("/api/"):
-                return self.api(method, u)
-            if method != "GET":
-                raise Bad(405, "method_not_allowed")
-            p = (ROOT / "index.html") if u.path == "/" else (ROOT / u.path.lstrip("/")).resolve()
-            if not (p == ROOT / "index.html" or str(p).startswith(str(ROOT) + os.sep)) or not p.is_file():
-                return self.send(404, asset(ROOT / "404.html"), "text/html; charset=utf-8")
-            ct = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
-            if p.suffix == ".webmanifest":
-                ct = "application/manifest+json"
-            cc = "no-cache" if p.name in ("index.html", "app.js", "globe.js", "styles.css", "sw.js", "events.json") else "public, max-age=604800"
-            return self.send(200, asset(p), ct + ("; charset=utf-8" if ct.startswith("text/") or ct.endswith("javascript") else ""), {"Cache-Control": cc})
-        except Bad as b:
-            self.js(b.code, {"error": b.msg})
-        except Exception as e:
-            print("server error:", type(e).__name__, e, file=sys.stderr)
-            try:
-                self.js(500, {"error": "internal"})
-            except Exception:
-                pass
 
     def do_GET(self):
         self.handle_("GET")

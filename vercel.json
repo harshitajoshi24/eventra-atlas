@@ -3,16 +3,10 @@
   "buildCommand": "python3 build.py",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.py": {
-      "includeFiles": "events.json"
+    "server.py": {
+      "includeFiles": "{events.json,dist/**}"
     }
   },
-  "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/index.py"
-    }
-  ],
   "headers": [
     {
       "source": "/(.*)",
