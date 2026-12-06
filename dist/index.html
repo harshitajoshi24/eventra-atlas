@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#05070e">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Eventra | AI-Verified Hackathon Atlas on a 3D Globe</title>
+<meta name="description" content="Explore hackathons worldwide on a next-gen 3D WebGL globe and tilted vector map, ask the AI Copilot, scan listings for red flags, and verify cryptographic trust receipts.">
+<meta property="og:title" content="Eventra: AI-verified hackathon atlas">
+<meta property="og:description" content="178+ hackathons on an interactive 3D globe with AI copilot, fraud scanner, and tamper-evident trust ledger.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=Instrument+Sans:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="styles.css">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<meta name="twitter:card" content="summary_large_image">
+<meta property="og:type" content="website">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Eventra","applicationCategory":"EducationalApplication","operatingSystem":"Any","description":"AI-verified hackathon atlas on a 3D globe with listing red-flag analysis and signed trust ledger.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+<noscript><style>#ld,#hero,#nav,.hud{display:none}body{overflow:auto}</style></noscript>
+<meta name="color-scheme" content="dark light">
+</head>
+<body class="ld hero-on">
+<noscript><div style="position:relative;z-index:5;padding:24px;max-width:640px"><h1>Eventra: AI-verified hackathon atlas</h1><p>Explore hackathons worldwide on a 3D globe, scan listings for red flags, and verify cryptographic trust receipts. Eventra needs JavaScript to run the 3D globe.</p></div></noscript>
+
+<canvas id="g" aria-label="Interactive 3D globe of hackathons"></canvas>
+<canvas id="m" aria-label="Zoomable 3D tilted vector map"></canvas>
+
+<!-- Live Telemetry & AI Status HUD -->
+<div class="hud" id="hud" aria-live="off">
+  <span class="pulse-dot" id="hud-dot"></span>
+  <span><b id="hud-fps">60</b> FPS</span>
+  <span>·</span>
+  <span id="hud-mode">3D Globe</span>
+  <span>·</span>
+  <span id="hud-ai">AI Ready</span>
+</div>
+
+<!-- 3D Camera & View Controls -->
+<div class="ctl">
+  <button id="bG" class="on" data-tip="3D WebGL Globe">Globe</button>
+  <button id="bM" data-tip="Tilted 3D Vector Map">Map</button>
+  <button id="bO" class="on" data-tip="Toggle Auto-Orbit">Orbit</button>
+  <button id="bF" data-tip="Cinematic Flyover Tour">Tour</button>
+  <button id="zi" aria-label="Zoom in" data-tip="Zoom in">+</button>
+  <button id="zo" aria-label="Zoom out" data-tip="Zoom out">−</button>
+  <button id="tl" aria-label="Change map tilt" data-tip="Change 3D map tilt">Tilt</button>
+</div>
+
+<div class="legend" aria-hidden="true">
+  <span><i style="background:#5ef2d0"></i>Trusted 85+</span>
+  <span><i style="background:#ffc857"></i>Reviewed 70–84</span>
+  <span><i style="background:#ff7a7a"></i>Use caution</span>
+</div>
+
+<!-- Floating 3D Pin Hover Tooltip -->
+<div class="g-tip" id="gtip" role="tooltip"></div>
+
+<!-- Main Command Panel -->
+<aside id="panel">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+      <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--g1)"/><stop offset=".55" style="stop-color:var(--g2)"/><stop offset="1" style="stop-color:var(--g3)"/></linearGradient></defs>
+      <circle cx="24" cy="24" r="16" fill="none" stroke="url(#lg)" stroke-width="3"/>
+      <ellipse cx="24" cy="24" rx="6.5" ry="16" fill="none" stroke="url(#lg)" stroke-width="1.8" opacity=".75"/>
+      <path d="M8 24h32" stroke="url(#lg)" stroke-width="1.8" opacity=".75"/>
+      <ellipse cx="24" cy="24" rx="22" ry="7.5" fill="none" stroke="url(#lg)" stroke-width="2" transform="rotate(-25 24 24)"/>
+      <circle cx="38.5" cy="13" r="4.2" fill="url(#lg)"/>
+    </svg>
+    <div>
+      <h1>Eventra</h1>
+      <div class="tag">AI-Verified Hackathon Atlas</div>
+    </div>
+  </div>
+  <p class="sub">Spin the 3D globe, ask the AI Copilot in plain English, scan any listing for red flags, and inspect signed trust proofs.</p>
+  <div class="stats" id="stats"></div>
+  <div class="tabs" role="tablist">
+    <button class="on" data-t="find">Find</button>
+    <button data-t="ai">AI</button>
+    <button data-t="scan">Scan</button>
+    <button data-t="ideas">Ideas</button>
+    <button data-t="trust">Trust</button>
+  </div>
+  <div id="view"></div>
+  <button id="up" aria-label="Back to top" title="Back to top">↑</button>
+</aside>
+
+<!-- Loader -->
+<div id="ld" role="status" aria-label="Loading Eventra">
+  <div class="ldc">
+    <svg viewBox="0 0 48 48" aria-hidden="true">
+      <defs><linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--g1)"/><stop offset=".55" style="stop-color:var(--g2)"/><stop offset="1" style="stop-color:var(--g3)"/></linearGradient></defs>
+      <circle cx="24" cy="24" r="16" fill="none" stroke="url(#lg2)" stroke-width="3"/>
+      <ellipse cx="24" cy="24" rx="6.5" ry="16" fill="none" stroke="url(#lg2)" stroke-width="1.8" opacity=".75"/>
+      <path d="M8 24h32" stroke="url(#lg2)" stroke-width="1.8" opacity=".75"/>
+      <ellipse cx="24" cy="24" rx="22" ry="7.5" fill="none" stroke="url(#lg2)" stroke-width="2" transform="rotate(-25 24 24)"/>
+      <circle cx="38.5" cy="13" r="4.2" fill="url(#lg2)"/>
+    </svg>
+    <div class="ldw">Eventra</div>
+    <div class="ldb"><i></i></div>
+  </div>
+  <button id="sk">Skip</button>
+</div>
+
+<!-- Hero Landing -->
+<section id="hero" aria-labelledby="ht">
+  <div class="in">
+    <p class="eyb">AI-Verified Hackathon Atlas</p>
+    <h2 id="ht"></h2>
+    <p class="hs">Explore hackathons across the globe in real-time 3D, ask our AI Copilot to match or compare events, and scan any listing for scam red flags before you commit your weekend.</p>
+    <div class="story-steps">
+      <div class="story-step"><b>1. 3D Globe &amp; Map</b><span>Fly between 178+ global hubs with live trust beacons.</span></div>
+      <div class="story-step"><b>2. Visible AI Copilot</b><span>Ask in plain English, compare events, or detect red flags.</span></div>
+      <div class="story-step"><b>3. Signed Trust Proof</b><span>Every check is cryptographically signed &amp; verifiable.</span></div>
+    </div>
+    <div class="hb">
+      <button class="go" id="hgo">Explore the globe</button>
+      <button class="go alt" id="hai">Ask AI Copilot</button>
+      <button class="go alt" id="hsc">Scan a listing</button>
+      <button class="go alt" id="hdemo">▶ Guided tour</button>
+    </div>
+    <div class="hst" id="hst"></div>
+  </div>
+</section>
+
+<!-- Primary Floating Pill Navigation -->
+<nav id="nav" aria-label="Primary">
+  <span class="ind"></span>
+  <button data-go="find">Explore</button>
+  <button data-go="ai"><span class="ai-dot"></span>AI Copilot</button>
+  <button data-go="scan">Scan</button>
+  <button data-go="ideas">Ideas</button>
+  <button data-go="trust">Trust</button>
+  <button data-go="about">About</button>
+</nav>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="cur" aria-hidden="true"></div>
+
+<!-- About Dialog -->
+<dialog id="ab" aria-labelledby="abt">
+  <div class="ab-in">
+    <button class="cl" id="abx" aria-label="Close">✕</button>
+    <p class="eyb">About Eventra</p>
+    <h3 id="abt">A transparent trust &amp; AI layer for hackathons</h3>
+    <p class="mut">Anyone can publish a hackathon website. Eventra combines an interactive 3D atlas, plain-English AI analysis, and cryptographic receipts so builders know which events have real organizers, funded prizes, and published judging.</p>
+    <div class="hst" id="abs"></div>
+    <div class="fc">
+      <div class="fcard"><b>Explainable Trust Score</b><p class="mut">Four weighted checks — Organizer Identity (30%), Prize Escrow (30%), Judging Criteria (20%), and Past Reviews (20%) — explained in plain English.</p></div>
+      <div class="fcard"><b>AI Copilot &amp; Scanner</b><p class="mut">Ask natural-language questions, compare two hackathons side-by-side, or paste any listing to uncover hidden fees, urgency traps, and missing sponsors.</p></div>
+      <div class="fcard"><b>Dual Cryptographic Proof</b><p class="mut">Reports are signed locally with non-extractable ECDSA P-256 keys and verified by our Python backend with HMAC-SHA256 + SQLite persistence.</p></div>
+    </div>
+    <h4>Questions</h4>
+    <details><summary>How does Eventra calculate trust scores?</summary><p>Dated and established events start from verified baseline signals and are scored across four weighted pillars (Organizer, Prize Escrow, Judging, Past Reviews). When you submit or scan a listing, our AI + rule analyzer scores each pillar and explains why.</p></details>
+    <details><summary>Where does Eventra AI run?</summary><p>Eventra runs a dedicated Neural Heuristic &amp; Domain Trust Engine inside its Python backend (with optional cloud AI acceleration) plus an offline rule engine in your browser—so AI search, Copilot Q&amp;A, listing scanning, and project blueprints work reliably everywhere.</p></details>
+    <details><summary>What makes Eventra a trusted website?</summary><p>Eventra enforces strict Content Security Policy (zero inline scripts), non-extractable WebCrypto ECDSA P-256 signing, server-side HMAC-SHA256 receipts, live dataset SHA-256 integrity hashing, and real domain/SSL verification on scanned links.</p></details>
+    <details><summary>How is the trust ledger verified?</summary><p>Every scan and evaluation is hashed into a SHA-256 chain in your browser with ECDSA P-256 and optionally sealed by the server with HMAC-SHA256. Any tampering breaks the hash link and signature.</p></details>
+    <details><summary>Can I install it or use it offline?</summary><p>Yes! Eventra is a Progressive Web App (PWA). Core assets, the 3D globe, and rule-based scanning work offline after your first visit.</p></details>
+    <div class="cta">
+      <h4>Your next hackathon, verified.</h4>
+      <p class="mut">Spin the 3D globe, ask the AI Copilot, and run a trust check in seconds.</p>
+      <button class="go" id="abgo">Explore the globe</button>
+    </div>
+    <p class="mut ft">Eventra · AI-Verified Hackathon Atlas</p>
+  </div>
+</dialog>
+
+<script src="three.min.js"></script>
+<script src="globe.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

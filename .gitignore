@@ -1,0 +1,15 @@
+# Runtime database & secrets
+data/
+*.db
+.attest_secret
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log
+.env

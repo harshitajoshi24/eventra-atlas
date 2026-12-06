@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: eventra-atlas
+    env: python
+    buildCommand: python build.py
+    startCommand: python server.py
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: ATTEST_SECRET
+        generateValue: true
